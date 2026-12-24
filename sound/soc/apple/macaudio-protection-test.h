@@ -71,6 +71,21 @@ static void macaudio_test_settle(struct macaudio_snd_data *ma)
 	kthread_flush_worker(ma->spk_stop_worker);
 }
 
+/*
+ * Stop everything that can run a card's works, then the works: an expiry or
+ * the unowned fallback queues some of them, and a lock update the rest.
+ */
+static void macaudio_test_stop_works(void *data)
+{
+	struct macaudio_snd_data *ma = data;
+
+	macaudio_spk_fini(ma);
+	cancel_work_sync(&ma->lock_update_work);
+	cancel_delayed_work_sync(&ma->lock_timeout_work);
+	cancel_work_sync(&ma->sw_gain_stop_work);
+	cancel_work_sync(&ma->lock_fail_work);
+}
+
 static const char *const macaudio_test_vol_names[] = {
 	"Left Woofer Speaker Volume",
 	"Right Woofer Speaker Volume",
@@ -198,7 +213,7 @@ static void macaudio_test_spk_card(struct kunit *test, struct macaudio_test_spk 
 	t->xover = macaudio_test_add_kctl(test, card, &macaudio_spk_xover_control, &ma->card);
 
 	/* Last in, so first out: before the controls go */
-	ret = kunit_add_action_or_reset(test, macaudio_spk_fini, ma);
+	ret = kunit_add_action_or_reset(test, macaudio_test_stop_works, ma);
 	KUNIT_ASSERT_EQ(test, ret, 0);
 
 	/* As macaudio_late_probe() does */
@@ -1182,9 +1197,13 @@ struct macaudio_test_fe {
 	struct macaudio_link_props props[2];
 };
 
-static void macaudio_test_fe_unlist(void *fe)
+static void macaudio_test_fe_unlist(void *data)
 {
-	list_del(&((struct snd_soc_pcm_runtime *)fe)->list);
+	struct snd_soc_pcm_runtime *fe = data;
+
+	/* The works walk the card's runtimes: none may run past this one's removal */
+	macaudio_test_stop_works(snd_soc_card_get_drvdata(fe->card));
+	list_del(&fe->list);
 }
 
 static void macaudio_test_fe_setup(struct kunit *test, struct macaudio_test_spk *t,
