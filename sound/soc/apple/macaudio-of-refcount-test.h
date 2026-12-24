@@ -245,6 +245,12 @@ static void macaudio_of_test_setup_env(struct kunit *test,
 static void macaudio_of_test_pdev_unregister(void *data)
 {
 	platform_device_unregister(data);
+	/*
+	 * ASoC links the card to its components. Deleting those links drops
+	 * their references to the card's device from a workqueue, so wait for
+	 * that before the caller compares the node's refcount.
+	 */
+	device_link_wait_removal();
 }
 
 /*
