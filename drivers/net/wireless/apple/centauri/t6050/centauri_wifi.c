@@ -5435,6 +5435,12 @@ void centauri_t6050_wifi_unregister(struct centauri_t6050 *c)
 		netif_tx_disable(wifi->netdev);
 
 	cancel_scan(wifi);
+	/*
+	 * A wifi_scan() that was past its stopping check can queue scan_work
+	 * behind the cancel in cancel_scan(). That took wifi->lock afterwards,
+	 * so any later caller sees stopping: cancel again, now for good.
+	 */
+	cancel_work_sync(&wifi->scan_work);
 	cancel_work_sync(&wifi->connect_work);
 	cancel_work_sync(&wifi->link_work);
 	mutex_lock(&wifi->lock);

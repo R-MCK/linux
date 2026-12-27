@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Included by centauri_wifi.c to exercise the connect request checks. */
 #include <kunit/test.h>
+#include <linux/completion.h>
+#include <linux/delay.h>
 #include <linux/if_arp.h>
+#include <linux/kthread.h>
 #include <linux/vmalloc.h>
 
 struct connect_case {
@@ -872,6 +875,88 @@ static void data_tx_bad_completion_skipped_test(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, wifi->netdev->stats.tx_packets, 1);
 }
 
+static DECLARE_COMPLETION(scan_drain_started);
+static bool scan_drain_done;
+
+/* Stands in for scan_worker(): still running when the teardown gets there. */
+static void scan_drain_worker(struct work_struct *work)
+{
+	complete(&scan_drain_started);
+	msleep(200);
+	WRITE_ONCE(scan_drain_done, true);
+}
+
+struct scan_drain_ctx {
+	struct centauri_t6050_wifi *wifi;
+	struct completion locked;
+};
+
+/* A wifi_scan() that passed its stopping check just before the teardown. */
+static int scan_drain_thread(void *data)
+{
+	struct scan_drain_ctx *ctx = data;
+	struct centauri_t6050_wifi *wifi = ctx->wifi;
+
+	mutex_lock(&wifi->lock);
+	complete(&ctx->locked);
+	while (!READ_ONCE(wifi->stopping))
+		usleep_range(100, 200);
+	/* Let the teardown get past its first cancel, to wait for the lock. */
+	msleep(100);
+	schedule_work(&wifi->scan_work);
+	/* Work that has not started would be cancelled, not waited for. */
+	wait_for_completion(&scan_drain_started);
+	mutex_unlock(&wifi->lock);
+	return 0;
+}
+
+/* The teardown waits for a scan that was queued behind its first cancel. */
+static void unregister_drains_scan_test(struct kunit *test)
+{
+	struct centauri_t6050 *c = kunit_kzalloc(test, sizeof(*c), GFP_KERNEL);
+	struct centauri_t6050_wifi *wifi;
+	struct scan_drain_ctx ctx;
+	struct task_struct *task;
+
+	KUNIT_ASSERT_NOT_NULL(test, c);
+	wifi = kzalloc_obj(*wifi);
+	KUNIT_ASSERT_NOT_NULL(test, wifi);
+	wifi->control = c;
+	mutex_init(&wifi->lock);
+	spin_lock_init(&wifi->data_rx_lock);
+	spin_lock_init(&wifi->data_tx_lock);
+	skb_queue_head_init(&wifi->data_tx_queue);
+	init_waitqueue_head(&wifi->scan_wait);
+	INIT_WORK(&wifi->scan_work, scan_drain_worker);
+	INIT_WORK(&wifi->connect_work, connect_worker);
+	INIT_WORK(&wifi->link_work, link_worker);
+	INIT_DELAYED_WORK(&wifi->ps_work, ps_worker);
+	c->wifi = wifi;
+	reinit_completion(&scan_drain_started);
+	WRITE_ONCE(scan_drain_done, false);
+
+	ctx.wifi = wifi;
+	init_completion(&ctx.locked);
+	task = kthread_run(scan_drain_thread, &ctx, "centauri-scan-drain");
+	if (IS_ERR(task)) {
+		kfree(wifi);
+		KUNIT_FAIL_AND_ABORT(test, "no thread: %ld", PTR_ERR(task));
+	}
+	get_task_struct(task);
+	wait_for_completion(&ctx.locked);
+
+	centauri_t6050_wifi_unregister(c);
+
+	/* The state is freed: the worker must have run to its end. */
+	KUNIT_EXPECT_TRUE(test, READ_ONCE(scan_drain_done));
+	KUNIT_EXPECT_NULL(test, c->wifi);
+
+	kthread_stop_put(task);
+	/* A failed run leaves the worker sleeping in this test's code. */
+	if (!READ_ONCE(scan_drain_done))
+		msleep(400);
+}
+
 static struct kunit_case centauri_t6050_wifi_test_cases[] = {
 	KUNIT_CASE(ps_unicast_policy_test),
 	KUNIT_CASE(ps_invalidate_test),
@@ -892,6 +977,7 @@ static struct kunit_case centauri_t6050_wifi_test_cases[] = {
 	KUNIT_CASE(data_tx_bad_completion_skipped_test),
 	KUNIT_CASE(s2idle_resume_kick_test),
 	KUNIT_CASE(set_mac_state_test),
+	KUNIT_CASE_SLOW(unregister_drains_scan_test),
 	{}
 };
 
