@@ -2982,7 +2982,7 @@ static void apple_clpc_gpu_noop_wake_test(struct kunit *test)
 	kref_init(&gpu->ref);
 	spin_lock_init(&gpu->lock);
 	spin_lock_init(&ane.lock);
-	INIT_DELAYED_WORK(&wake.work, apple_clpc_wake_complete);
+	INIT_DELAYED_WORK_ONSTACK(&wake.work, apple_clpc_wake_complete);
 	init_completion(&wake.done);
 
 	hw.gpu_busy[APPLE_CLPC_DCS][0] = 0;
@@ -3072,6 +3072,7 @@ static void apple_clpc_gpu_noop_wake_test(struct kunit *test)
 
 	gpu->wake = NULL;
 	cancel_delayed_work_sync(&wake.work);
+	destroy_delayed_work_on_stack(&wake.work);
 	apple_clpc_gpu_put(gpu);
 }
 
