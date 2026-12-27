@@ -55,6 +55,7 @@ struct sart_test {
 	u32 expect[SART_TEST_NREGS];
 	suspend_state_t pm_state;
 	unsigned int pm_flags;
+	bool pm_saved;
 };
 
 static struct sart_test *sart_test_new(struct kunit *test,
@@ -775,9 +776,14 @@ static void sart_test_pm_restore(void *data)
 /* Pretend the system is in a suspend to RAM that the firmware carries out */
 static void sart_test_pm_firmware_sleep(struct kunit *test, struct sart_test *t)
 {
-	t->pm_state = pm_suspend_target_state;
-	t->pm_flags = pm_suspend_global_flags;
-	KUNIT_ASSERT_EQ(test, 0, kunit_add_action_or_reset(test, sart_test_pm_restore, t));
+	/* A case may sleep more than once: only the first finds the real state */
+	if (!t->pm_saved) {
+		t->pm_state = pm_suspend_target_state;
+		t->pm_flags = pm_suspend_global_flags;
+		t->pm_saved = true;
+		KUNIT_ASSERT_EQ(test, 0,
+				kunit_add_action_or_reset(test, sart_test_pm_restore, t));
+	}
 
 	pm_suspend_target_state = PM_SUSPEND_MEM;
 	pm_suspend_clear_flags();
